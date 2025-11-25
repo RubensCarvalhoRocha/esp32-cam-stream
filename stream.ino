@@ -1,4 +1,3 @@
-
 #include "esp_camera.h"
 #include <WiFi.h>
 #include "esp_timer.h"
@@ -10,8 +9,8 @@
 #include "esp_http_server.h"
 
 //Replace with your network credentials
-const char* ssid = "";
-const char* password = "";
+const char* ssid = "Familia Carvalho_2G";
+const char* password = "@1960GYN";
 
 #define PART_BOUNDARY "123456789000000000000987654321"
 

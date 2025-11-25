@@ -12,7 +12,7 @@ ESP32-CAM HTTP Stream
 *   Ajustes de **resolução, brilho, contraste, rotação** etc.     
 
 
-⚙️ Funcionalidades
+ Funcionalidades
 ------------------
 
 O projeto oferece as seguintes funcionalidades principais:
@@ -45,7 +45,7 @@ O projeto ainda está em desenvolvimento e as próximas atualizações serão vo
 *   \[ \] **Tarefa 5**
     
 
-💻 Pré-requisitos 
+Pré-requisitos 
 --------------------
 
 Antes de começar, verifique se você atendeu aos seguintes requisitos:
@@ -69,8 +69,7 @@ Antes de começar, verifique se você atendeu aos seguintes requisitos:
     
 *   A biblioteca esp32-camera (inclusa no core ESP32) é utilizada.
     
-
-🚀 Instalando o ESP32-CAM HTTP Stream
+ Instalando o ESP32-CAM HTTP Stream
 -------------------------------------
 
 Para instalar e configurar o firmware do projeto, siga estas etapas:
@@ -111,7 +110,7 @@ O código está configurado por padrão para o módulo **AI Thinker**. Se estive
 4.  Após o upload, remova **GPIO0 do GND** e pressione o botão **RESET** do módulo (ou desconecte/reconecte a alimentação).
     
 
-☕ Usando o ESP32-CAM HTTP Stream
+ Usando o ESP32-CAM HTTP Stream
 --------------------------------
 
 Para usar o ESP32-CAM HTTP Stream, siga estas etapas:
@@ -136,7 +135,7 @@ Abra um navegador web e digite o IP exibido no Serial Monitor (ex: http://192.16
 
 **EndpointDescrição**/**Página web** com painel de controle e preview da câmera./stream**Stream MJPEG** contínuo./captureRetorna um **frame JPEG** sob demanda (se habilitado no código).
 
-### Sobre o Stream 📡
+### Sobre o Stream 
 
 *   **Protocolo:** HTTP
     
@@ -147,7 +146,7 @@ Abra um navegador web e digite o IP exibido no Serial Monitor (ex: http://192.16
 
 > **Limitações ⚠️:** O stream MJPEG **não é RTSP**. Latência depende da rede Wi-Fi. Resoluções altas **exigem PSRAM**. Fonte instável pode causar resets e travamentos.
 
-📁 Estrutura do Código
+Estrutura do Código
 ----------------------
 
 O fluxo principal do código inclui:

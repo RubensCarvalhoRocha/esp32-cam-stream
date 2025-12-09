@@ -4,23 +4,22 @@
 #include "img_converters.h"
 #include "Arduino.h"
 #include "fb_gfx.h"
-#include "soc/soc.h"           // disable brownout problems
-#include "soc/rtc_cntl_reg.h"  // disable brownout problems
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
 #include "esp_http_server.h"
+#include <string.h>
+#include <stdlib.h>
 
-// Replace with your network credentials
-const char* ssid     = "";
-const char* password = "";
+const char* ssid     = "LIVE TIM_3DA8_2G";
+const char* password = "r84cj34c2e";
 
 #define PART_BOUNDARY "123456789000000000000987654321"
 
-// This project was tested with the AI Thinker Model, M5STACK PSRAM Model and M5STACK WITHOUT PSRAM
+#define FLASH_LED_PIN 4
+
 #define CAMERA_MODEL_AI_THINKER
 // #define CAMERA_MODEL_M5STACK_PSRAM
 // #define CAMERA_MODEL_M5STACK_WITHOUT_PSRAM
-
-// Not tested with this model
-// #define CAMERA_MODEL_WROVER_KIT
 
 #if defined(CAMERA_MODEL_WROVER_KIT)
   #define PWDN_GPIO_NUM    -1
@@ -56,25 +55,6 @@ const char* password = "";
   #define Y4_GPIO_NUM       34
   #define Y3_GPIO_NUM       35
   #define Y2_GPIO_NUM       32
-  #define VSYNC_GPIO_NUM    22
-  #define HREF_GPIO_NUM     26
-  #define PCLK_GPIO_NUM     21
-
-#elif defined(w)
-  #define PWDN_GPIO_NUM     -1
-  #define RESET_GPIO_NUM    15
-  #define XCLK_GPIO_NUM     27
-  #define SIOD_GPIO_NUM     25
-  #define SIOC_GPIO_NUM     23
-  
-  #define Y9_GPIO_NUM       19
-  #define Y8_GPIO_NUM       36
-  #define Y7_GPIO_NUM       18
-  #define Y6_GPIO_NUM       39
-  #define Y5_GPIO_NUM        5
-  #define Y4_GPIO_NUM       34
-  #define Y3_GPIO_NUM       35
-  #define Y2_GPIO_NUM       17
   #define VSYNC_GPIO_NUM    22
   #define HREF_GPIO_NUM     26
   #define PCLK_GPIO_NUM     21
@@ -127,7 +107,7 @@ static esp_err_t stream_handler(httpd_req_t *req) {
       Serial.println("Camera capture failed");
       res = ESP_FAIL;
     } else {
-      if (fb->width > 400) {  // garante resolução mínima
+      if (fb->width > 400) {
         if (fb->format != PIXFORMAT_JPEG) {
           bool jpeg_converted = frame2jpg(fb, 80, &_jpg_buf, &_jpg_buf_len);
           esp_camera_fb_return(fb);
@@ -166,7 +146,6 @@ static esp_err_t stream_handler(httpd_req_t *req) {
     if (res != ESP_OK) {
       break;
     }
-    // Serial.printf("MJPG: %uB\n", (uint32_t)(_jpg_buf_len));
   }
   return res;
 }
@@ -209,11 +188,41 @@ static esp_err_t jpg_handler(httpd_req_t *req) {
   return res;
 }
 
+// --- CONTROLE DO FLASH (compatível com Home Assistant) ---
+static esp_err_t control_handler(httpd_req_t *req) {
+  char query[128] = {0};
+  char var[32] = {0};
+  char val[32] = {0};
+
+  if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+    if (httpd_query_key_value(query, "var", var, sizeof(var)) == ESP_OK &&
+        httpd_query_key_value(query, "val", val, sizeof(val)) == ESP_OK) {
+
+      if (strcmp(var, "flash") == 0) {
+        int v = atoi(val);
+        digitalWrite(FLASH_LED_PIN, v ? HIGH : LOW);
+
+        httpd_resp_set_type(req, "text/plain");
+        httpd_resp_send(req, "OK", HTTPD_RESP_USE_STRLEN);
+        return ESP_OK;
+      }
+    }
+  }
+
+  httpd_resp_set_status(req, "400 Bad Request");
+  httpd_resp_set_type(req, "text/plain");
+  httpd_resp_send(req, "Invalid request", HTTPD_RESP_USE_STRLEN);
+  return ESP_FAIL;
+}
+
 void startCameraServer() {
   httpd_config_t config = HTTPD_DEFAULT_CONFIG();
   config.server_port = 80;
 
-  // /stream -> MJPEG
+  config.max_open_sockets = 8;
+  config.recv_wait_timeout = 10;
+  config.send_wait_timeout = 10;
+
   httpd_uri_t stream_uri = {
     .uri       = "/stream",
     .method    = HTTP_GET,
@@ -221,7 +230,6 @@ void startCameraServer() {
     .user_ctx  = NULL
   };
 
-  // / -> também MJPEG (compatível com o que você já usava)
   httpd_uri_t root_uri = {
     .uri       = "/",
     .method    = HTTP_GET,
@@ -229,7 +237,6 @@ void startCameraServer() {
     .user_ctx  = NULL
   };
 
-  // /jpg -> snapshot JPEG único
   httpd_uri_t jpg_uri = {
     .uri       = "/jpg",
     .method    = HTTP_GET,
@@ -237,19 +244,30 @@ void startCameraServer() {
     .user_ctx  = NULL
   };
 
+  httpd_uri_t control_uri = {
+    .uri       = "/control",
+    .method    = HTTP_GET,
+    .handler   = control_handler,
+    .user_ctx  = NULL
+  };
+
   if (httpd_start(&stream_httpd, &config) == ESP_OK) {
     httpd_register_uri_handler(stream_httpd, &stream_uri);
     httpd_register_uri_handler(stream_httpd, &root_uri);
     httpd_register_uri_handler(stream_httpd, &jpg_uri);
+    httpd_register_uri_handler(stream_httpd, &control_uri);
   }
 }
 
 void setup() {
-  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); // disable brownout detector
- 
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
+
   Serial.begin(115200);
   Serial.setDebugOutput(false);
-  
+
+  pinMode(FLASH_LED_PIN, OUTPUT);
+  digitalWrite(FLASH_LED_PIN, LOW);
+
   camera_config_t config;
   config.ledc_channel = LEDC_CHANNEL_0;
   config.ledc_timer = LEDC_TIMER_0;
@@ -270,8 +288,8 @@ void setup() {
   config.pin_pwdn = PWDN_GPIO_NUM;
   config.pin_reset = RESET_GPIO_NUM;
   config.xclk_freq_hz = 20000000;
-  config.pixel_format = PIXFORMAT_JPEG; 
-  
+  config.pixel_format = PIXFORMAT_JPEG;
+
   if (psramFound()) {
     config.frame_size = FRAMESIZE_UXGA;
     config.jpeg_quality = 10;
@@ -281,31 +299,34 @@ void setup() {
     config.jpeg_quality = 12;
     config.fb_count = 1;
   }
-  
-  // Camera init
+
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
     Serial.printf("Camera init failed with error 0x%x", err);
     return;
   }
 
-  // Wi-Fi connection
   WiFi.begin(ssid, password);
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
   }
+
   Serial.println("");
   Serial.println("WiFi connected");
-  
+
   Serial.print("Camera Stream Ready! Go to: http://");
   Serial.print(WiFi.localIP());
   Serial.println("/");
+
   Serial.print("Snapshot JPEG: http://");
   Serial.print(WiFi.localIP());
   Serial.println("/jpg");
-  
-  // Start streaming web server
+
+  Serial.print("Flash Control: http://");
+  Serial.print(WiFi.localIP());
+  Serial.println("/control?var=flash&val=1");
+
   startCameraServer();
 }
 

@@ -4,88 +4,30 @@
 #include "img_converters.h"
 #include "Arduino.h"
 #include "fb_gfx.h"
-#include "soc/soc.h"           // disable brownout problems
-#include "soc/rtc_cntl_reg.h"  // disable brownout problems
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
 #include "esp_http_server.h"
 
-// Replace with your network credentials
-const char* ssid     = "";
-const char* password = "";
+// --- CONFIGURAÇÕES ---
+#define PIN_PIR 13      // Sensor PIR
+#define PIN_FLASH 4     // Flash LED
+
+const char* ssid     = "LIVE TIM_3DA8_2G";
+const char* password = "r84cj34c2e";
+
+// --- VARIÁVEL GLOBAL PARA CONTROLE MANUAL ---
+// Usamos 'volatile' para garantir que o Loop leia a atualização do Wi-Fi imediatamente
+volatile int flashManual = 0; // 0 = Desligado, 1 = Ligado pelo Home Assistant
 
 #define PART_BOUNDARY "123456789000000000000987654321"
-
-// This project was tested with the AI Thinker Model, M5STACK PSRAM Model and M5STACK WITHOUT PSRAM
 #define CAMERA_MODEL_AI_THINKER
-// #define CAMERA_MODEL_M5STACK_PSRAM
-// #define CAMERA_MODEL_M5STACK_WITHOUT_PSRAM
 
-// Not tested with this model
-// #define CAMERA_MODEL_WROVER_KIT
-
-#if defined(CAMERA_MODEL_WROVER_KIT)
-  #define PWDN_GPIO_NUM    -1
-  #define RESET_GPIO_NUM   -1
-  #define XCLK_GPIO_NUM    21
-  #define SIOD_GPIO_NUM    26
-  #define SIOC_GPIO_NUM    27
-  
-  #define Y9_GPIO_NUM      35
-  #define Y8_GPIO_NUM      34
-  #define Y7_GPIO_NUM      39
-  #define Y6_GPIO_NUM      36
-  #define Y5_GPIO_NUM      19
-  #define Y4_GPIO_NUM      18
-  #define Y3_GPIO_NUM       5
-  #define Y2_GPIO_NUM       4
-  #define VSYNC_GPIO_NUM   25
-  #define HREF_GPIO_NUM    23
-  #define PCLK_GPIO_NUM    22
-
-#elif defined(CAMERA_MODEL_M5STACK_PSRAM)
-  #define PWDN_GPIO_NUM     -1
-  #define RESET_GPIO_NUM    15
-  #define XCLK_GPIO_NUM     27
-  #define SIOD_GPIO_NUM     25
-  #define SIOC_GPIO_NUM     23
-  
-  #define Y9_GPIO_NUM       19
-  #define Y8_GPIO_NUM       36
-  #define Y7_GPIO_NUM       18
-  #define Y6_GPIO_NUM       39
-  #define Y5_GPIO_NUM        5
-  #define Y4_GPIO_NUM       34
-  #define Y3_GPIO_NUM       35
-  #define Y2_GPIO_NUM       32
-  #define VSYNC_GPIO_NUM    22
-  #define HREF_GPIO_NUM     26
-  #define PCLK_GPIO_NUM     21
-
-#elif defined(w)
-  #define PWDN_GPIO_NUM     -1
-  #define RESET_GPIO_NUM    15
-  #define XCLK_GPIO_NUM     27
-  #define SIOD_GPIO_NUM     25
-  #define SIOC_GPIO_NUM     23
-  
-  #define Y9_GPIO_NUM       19
-  #define Y8_GPIO_NUM       36
-  #define Y7_GPIO_NUM       18
-  #define Y6_GPIO_NUM       39
-  #define Y5_GPIO_NUM        5
-  #define Y4_GPIO_NUM       34
-  #define Y3_GPIO_NUM       35
-  #define Y2_GPIO_NUM       17
-  #define VSYNC_GPIO_NUM    22
-  #define HREF_GPIO_NUM     26
-  #define PCLK_GPIO_NUM     21
-
-#elif defined(CAMERA_MODEL_AI_THINKER)
+#if defined(CAMERA_MODEL_AI_THINKER)
   #define PWDN_GPIO_NUM     32
   #define RESET_GPIO_NUM    -1
   #define XCLK_GPIO_NUM      0
   #define SIOD_GPIO_NUM     26
   #define SIOC_GPIO_NUM     27
-  
   #define Y9_GPIO_NUM       35
   #define Y8_GPIO_NUM       34
   #define Y7_GPIO_NUM       39
@@ -103,12 +45,46 @@ const char* password = "";
 
 #define _STREAM_CONTENT_TYPE "multipart/x-mixed-replace;boundary=" PART_BOUNDARY
 static const char* _STREAM_BOUNDARY = "\r\n--" PART_BOUNDARY "\r\n";
-static const char* _STREAM_PART =
-    "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
+static const char* _STREAM_PART = "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
 
 httpd_handle_t stream_httpd = NULL;
 
-// --- STREAM MJPEG ( / e /stream ) ---
+// --- FUNÇÃO OTIMIZADA DO COMANDO HOME ASSISTANT ---
+static esp_err_t cmd_handler(httpd_req_t *req) {
+  char* buf;
+  size_t buf_len;
+  char variable[32] = {0,};
+  char value[32] = {0,};
+
+  buf_len = httpd_req_get_url_query_len(req) + 1;
+  if (buf_len > 1) {
+    buf = (char*)malloc(buf_len);
+    if (!buf) {
+      httpd_resp_send_500(req);
+      return ESP_FAIL;
+    }
+    if (httpd_req_get_url_query_str(req, buf, buf_len) == ESP_OK) {
+      if (httpd_query_key_value(buf, "var", variable, sizeof(variable)) == ESP_OK &&
+          httpd_query_key_value(buf, "val", value, sizeof(value)) == ESP_OK) {
+      }
+    }
+    free(buf);
+  } else {
+    httpd_resp_send_404(req);
+    return ESP_FAIL;
+  }
+
+  // Lógica simplificada e segura
+  if (!strcmp(variable, "flash")) {
+    flashManual = atoi(value); 
+    Serial.printf("Comando Manual recebido: %d\n", flashManual);
+  }
+  
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  return httpd_resp_send(req, NULL, 0);
+}
+
+// --- STREAMING (Padrão) ---
 static esp_err_t stream_handler(httpd_req_t *req) {
   camera_fb_t * fb = NULL;
   esp_err_t res = ESP_OK;
@@ -117,43 +93,31 @@ static esp_err_t stream_handler(httpd_req_t *req) {
   char part_buf[64];
 
   res = httpd_resp_set_type(req, _STREAM_CONTENT_TYPE);
-  if (res != ESP_OK) {
-    return res;
-  }
+  if (res != ESP_OK) return res;
 
   while (true) {
     fb = esp_camera_fb_get();
     if (!fb) {
-      Serial.println("Camera capture failed");
       res = ESP_FAIL;
     } else {
-      if (fb->width > 400) {  // garante resolução mínima
+      if (fb->width > 400) {
         if (fb->format != PIXFORMAT_JPEG) {
           bool jpeg_converted = frame2jpg(fb, 80, &_jpg_buf, &_jpg_buf_len);
           esp_camera_fb_return(fb);
           fb = NULL;
-          if (!jpeg_converted) {
-            Serial.println("JPEG compression failed");
-            res = ESP_FAIL;
-          }
+          if (!jpeg_converted) res = ESP_FAIL;
         } else {
           _jpg_buf_len = fb->len;
           _jpg_buf = fb->buf;
         }
       }
     }
-
     if (res == ESP_OK) {
       size_t hlen = snprintf((char *)part_buf, 64, _STREAM_PART, _jpg_buf_len);
       res = httpd_resp_send_chunk(req, (const char *)part_buf, hlen);
     }
-    if (res == ESP_OK) {
-      res = httpd_resp_send_chunk(req, (const char *)_jpg_buf, _jpg_buf_len);
-    }
-    if (res == ESP_OK) {
-      res = httpd_resp_send_chunk(req, _STREAM_BOUNDARY, strlen(_STREAM_BOUNDARY));
-    }
-
+    if (res == ESP_OK) res = httpd_resp_send_chunk(req, (const char *)_jpg_buf, _jpg_buf_len);
+    if (res == ESP_OK) res = httpd_resp_send_chunk(req, _STREAM_BOUNDARY, strlen(_STREAM_BOUNDARY));
     if (fb) {
       esp_camera_fb_return(fb);
       fb = NULL;
@@ -162,94 +126,61 @@ static esp_err_t stream_handler(httpd_req_t *req) {
       free(_jpg_buf);
       _jpg_buf = NULL;
     }
-
-    if (res != ESP_OK) {
-      break;
-    }
-    // Serial.printf("MJPG: %uB\n", (uint32_t)(_jpg_buf_len));
+    if (res != ESP_OK) break;
   }
   return res;
 }
 
-// --- SNAPSHOT JPEG ÚNICO ( /jpg ) ---
 static esp_err_t jpg_handler(httpd_req_t *req) {
-  camera_fb_t * fb = NULL;
-  esp_err_t res = ESP_OK;
-  uint8_t * _jpg_buf = NULL;
-  size_t _jpg_buf_len = 0;
-
-  fb = esp_camera_fb_get();
-  if (!fb) {
-    Serial.println("Camera capture failed");
-    return ESP_FAIL;
-  }
-
-  res = httpd_resp_set_type(req, "image/jpeg");
-  if (res != ESP_OK) {
+    camera_fb_t * fb = NULL;
+    esp_err_t res = ESP_OK;
+    uint8_t * _jpg_buf = NULL;
+    size_t _jpg_buf_len = 0;
+    fb = esp_camera_fb_get();
+    if (!fb) return ESP_FAIL;
+    res = httpd_resp_set_type(req, "image/jpeg");
+    if (res != ESP_OK) { esp_camera_fb_return(fb); return res; }
+    if (fb->format == PIXFORMAT_JPEG) {
+        _jpg_buf = fb->buf; _jpg_buf_len = fb->len;
+        res = httpd_resp_send(req, (const char*)_jpg_buf, _jpg_buf_len);
+    } else {
+        frame2jpg(fb, 80, &_jpg_buf, &_jpg_buf_len);
+        res = httpd_resp_send(req, (const char *)_jpg_buf, _jpg_buf_len);
+        free(_jpg_buf);
+    }
     esp_camera_fb_return(fb);
     return res;
-  }
-
-  if (fb->format == PIXFORMAT_JPEG) {
-    _jpg_buf = fb->buf;
-    _jpg_buf_len = fb->len;
-    res = httpd_resp_send(req, (const char*)_jpg_buf, _jpg_buf_len);
-  } else {
-    bool jpeg_converted = frame2jpg(fb, 80, &_jpg_buf, &_jpg_buf_len);
-    if (!jpeg_converted) {
-      Serial.println("JPEG compression failed");
-      res = ESP_FAIL;
-    } else {
-      res = httpd_resp_send(req, (const char *)_jpg_buf, _jpg_buf_len);
-    }
-    free(_jpg_buf);
-  }
-
-  esp_camera_fb_return(fb);
-  return res;
 }
 
 void startCameraServer() {
   httpd_config_t config = HTTPD_DEFAULT_CONFIG();
   config.server_port = 80;
 
-  // /stream -> MJPEG
-  httpd_uri_t stream_uri = {
-    .uri       = "/stream",
-    .method    = HTTP_GET,
-    .handler   = stream_handler,
-    .user_ctx  = NULL
-  };
-
-  // / -> também MJPEG (compatível com o que você já usava)
-  httpd_uri_t root_uri = {
-    .uri       = "/",
-    .method    = HTTP_GET,
-    .handler   = stream_handler,
-    .user_ctx  = NULL
-  };
-
-  // /jpg -> snapshot JPEG único
-  httpd_uri_t jpg_uri = {
-    .uri       = "/jpg",
-    .method    = HTTP_GET,
-    .handler   = jpg_handler,
-    .user_ctx  = NULL
-  };
+  httpd_uri_t stream_uri = { .uri = "/stream", .method = HTTP_GET, .handler = stream_handler, .user_ctx = NULL };
+  httpd_uri_t root_uri = { .uri = "/", .method = HTTP_GET, .handler = stream_handler, .user_ctx = NULL };
+  httpd_uri_t jpg_uri = { .uri = "/jpg", .method = HTTP_GET, .handler = jpg_handler, .user_ctx = NULL };
+  httpd_uri_t cmd_uri = { .uri = "/control", .method = HTTP_GET, .handler = cmd_handler, .user_ctx = NULL };
 
   if (httpd_start(&stream_httpd, &config) == ESP_OK) {
     httpd_register_uri_handler(stream_httpd, &stream_uri);
     httpd_register_uri_handler(stream_httpd, &root_uri);
     httpd_register_uri_handler(stream_httpd, &jpg_uri);
+    httpd_register_uri_handler(stream_httpd, &cmd_uri);
   }
 }
 
 void setup() {
-  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); // disable brownout detector
- 
+  // Desabilita o detector de Brownout (Queda de energia) para evitar resets em picos
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); 
+  
   Serial.begin(115200);
   Serial.setDebugOutput(false);
-  
+
+  pinMode(PIN_PIR, INPUT);    
+  pinMode(PIN_FLASH, OUTPUT);
+  // Garante que começa desligado para não derrubar a energia no boot
+  digitalWrite(PIN_FLASH, LOW); 
+
   camera_config_t config;
   config.ledc_channel = LEDC_CHANNEL_0;
   config.ledc_timer = LEDC_TIMER_0;
@@ -282,33 +213,34 @@ void setup() {
     config.fb_count = 1;
   }
   
-  // Camera init
+  // Inicia a câmera
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
     Serial.printf("Camera init failed with error 0x%x", err);
     return;
   }
 
-  // Wi-Fi connection
+  // Conecta Wi-Fi
   WiFi.begin(ssid, password);
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
   }
-  Serial.println("");
-  Serial.println("WiFi connected");
-  
-  Serial.print("Camera Stream Ready! Go to: http://");
-  Serial.print(WiFi.localIP());
-  Serial.println("/");
-  Serial.print("Snapshot JPEG: http://");
-  Serial.print(WiFi.localIP());
-  Serial.println("/jpg");
-  
-  // Start streaming web server
+  Serial.println("\nWiFi connected");
+  Serial.print("Stream Ready: http://");
+  Serial.println(WiFi.localIP());
+
   startCameraServer();
 }
 
 void loop() {
-  delay(1);
+  int movimento = LOW; 
+
+  if (movimento == HIGH || flashManual == 1) {
+    digitalWrite(PIN_FLASH, HIGH);
+  } else {
+    digitalWrite(PIN_FLASH, LOW);
+  }
+  
+  delay(100);
 }
